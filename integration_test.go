@@ -1,0 +1,197 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/mark3labs/mcp-go/client"
+	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/mark3labs/mcp-go/server"
+)
+
+type mockTransport func(*http.Request) (*http.Response, error)
+
+func (transport mockTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return transport(r)
+}
+
+func TestMCPTools(t *testing.T) {
+	type request struct {
+		method, uri, body, response string
+	}
+	const doc = `{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"Hello"}]}]}`
+	const page = `{"status":"current","title":"Existing","version":{"number":4},"body":{"storage":{"value":"<p>Existing</p>"}}}`
+	cases := []struct {
+		tool, args string
+		requests   []request
+		want       string
+		isError    bool
+	}{
+		{"jira_get_issue", `{"issue":"ENG-1","fields":["summary","status"]}`,
+			[]request{{"GET", "/rest/api/3/issue/ENG-1?fields=summary%2Cstatus", "", `{"key":"ENG-1"}`}}, `"key":"ENG-1"`, false},
+		{"jira_search_issues", `{"jql":"project = ENG","fields":["summary"],"next_page_token":"abc"}`,
+			[]request{{"POST", "/rest/api/3/search/jql", `{"jql":"project = ENG","fields":["summary"],"maxResults":20,"nextPageToken":"abc"}`, `{"issues":[],"nextPageToken":"xyz"}`}}, `"nextPageToken":"xyz"`, false},
+		{"jira_create_issue", `{"project":"ENG","issue_type":"10001","summary":"New","description":"Hello","fields":{"labels":["docs"]}}`,
+			[]request{{"POST", "/rest/api/3/issue", `{"fields":{"project":{"key":"ENG"},"issuetype":{"id":"10001"},"summary":"New","description":` + doc + `,"labels":["docs"]}}`, `{"key":"ENG-2"}`}}, `"key":"ENG-2"`, false},
+		{"jira_update_issue", `{"issue":"ENG-1","fields":{"description":null,"summary":"New"}}`,
+			[]request{{"PUT", "/rest/api/3/issue/ENG-1", `{"fields":{"description":null,"summary":"New"}}`, ""}}, `"ok":true`, false},
+		{"jira_add_comment", `{"issue":"ENG-1","body":"Hello"}`,
+			[]request{{"POST", "/rest/api/3/issue/ENG-1/comment", `{"body":` + doc + `}`, `{"id":"12"}`}}, `"id":"12"`, false},
+		{"jira_list_transitions", `{"issue":"ENG-1"}`,
+			[]request{{"GET", "/rest/api/3/issue/ENG-1/transitions", "", `{"transitions":[{"id":"31"}]}`}}, `"id":"31"`, false},
+		{"jira_transition_issue", `{"issue":"ENG-1","transition_id":"31"}`,
+			[]request{{"POST", "/rest/api/3/issue/ENG-1/transitions", `{"transition":{"id":"31"}}`, ""}}, `"ok":true`, false},
+		{"confluence_get_page", `{"page_id":"42"}`,
+			[]request{{"GET", "/wiki/api/v2/pages/42?body-format=storage", "", page}}, `"number":4`, false},
+		{"confluence_search_pages", `{"cql":"space = ENG OR space = OPS","cursor":"abc"}`,
+			[]request{{"GET", "/wiki/rest/api/search?cql=type+%3D+page+AND+%28space+%3D+ENG+OR+space+%3D+OPS%29&cursor=abc&limit=20&next=true", "", `{"results":[],"_links":{"next":"/rest/api/search?cursor=x%2By"}}`}}, `"next_cursor":"x+y"`, false},
+		{"confluence_create_page", `{"space_id":"13","parent_id":"42","title":"New","body":"<p>New</p>"}`,
+			[]request{{"POST", "/wiki/api/v2/pages", `{"spaceId":"13","parentId":"42","title":"New","status":"current","body":{"representation":"storage","value":"<p>New</p>"}}`, `{"id":"43"}`}}, `"id":"43"`, false},
+		{"confluence_update_page", `{"page_id":"42","version":4,"title":"New"}`,
+			[]request{
+				{"GET", "/wiki/api/v2/pages/42?body-format=storage", "", page},
+				{"PUT", "/wiki/api/v2/pages/42", `{"id":"42","title":"New","status":"current","body":{"representation":"storage","value":"<p>Existing</p>"},"version":{"number":5}}`, `{"version":{"number":5}}`},
+			}, `"number":5`, false},
+		{"confluence_update_page", `{"page_id":"42","version":3,"title":"Stale"}`,
+			[]request{{"GET", "/wiki/api/v2/pages/42?body-format=storage", "", page}}, "version or status changed", true},
+		{"confluence_add_comment", `{"page_id":"42","body":"<text>\nline"}`,
+			[]request{{"POST", "/wiki/api/v2/footer-comments", `{"pageId":"42","body":{"representation":"storage","value":"<p>&lt;text&gt;<br />line</p>"}}`, `{"id":"5"}`}}, `"id":"5"`, false},
+		{"confluence_list_comments", `{"page_id":"42","limit":10}`,
+			[]request{{"GET", "/wiki/api/v2/pages/42/footer-comments?body-format=storage&limit=10", "", `{"results":[]}`}}, `"results":[]`, false},
+		{"confluence_list_spaces", `{"key":"ENG"}`,
+			[]request{{"GET", "/wiki/api/v2/spaces?keys=ENG&limit=20", "", `{"results":[{"id":"13"}]}`}}, `"id":"13"`, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.tool, func(t *testing.T) {
+			requests := make(chan request, len(tc.requests)+1)
+			mock := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				user, token, ok := r.BasicAuth()
+				if !ok || user != "dev@example.com" || token != "test-token" {
+					t.Error("missing or invalid Atlassian credentials")
+				}
+				var body []byte
+				if r.Body != nil {
+					defer r.Body.Close()
+					body, _ = io.ReadAll(r.Body)
+				}
+				requests <- request{method: r.Method, uri: r.URL.RequestURI(), body: string(body)}
+				for _, want := range tc.requests {
+					if want.uri == r.URL.RequestURI() && want.method == r.Method {
+						if want.response == "" {
+							w.WriteHeader(http.StatusNoContent)
+						} else {
+							fmt.Fprint(w, want.response)
+						}
+						return
+					}
+				}
+				http.NotFound(w, r)
+			})
+			t.Setenv("ATLASSIAN_TEST_TOKEN", "test-token")
+			api, err := newAPI(productConfig{URL: "https://mock.atlassian.net", Email: "dev@example.com", TokenEnv: "ATLASSIAN_TEST_TOKEN"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			api.http.Transport = mockTransport(func(r *http.Request) (*http.Response, error) {
+				recorder := httptest.NewRecorder()
+				mock.ServeHTTP(recorder, r)
+				return recorder.Result(), nil
+			})
+			srv := server.NewMCPServer("atlassian-mcp", "test")
+			api.registerJira(srv)
+			api.registerConfluence(srv)
+
+			c, err := client.NewInProcessClient(srv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			ctx := t.Context()
+			init := mcp.InitializeRequest{}
+			init.Params.ProtocolVersion = mcp.LATEST_PROTOCOL_VERSION
+			init.Params.ClientInfo = mcp.Implementation{Name: "test", Version: "1"}
+			if _, err := c.Initialize(ctx, init); err != nil {
+				t.Fatal(err)
+			}
+			list, err := c.ListTools(ctx, mcp.ListToolsRequest{})
+			if err != nil || len(list.Tools) != 14 {
+				t.Fatalf("tools/list: %v, %v", list, err)
+			}
+			call := mcp.CallToolRequest{}
+			call.Params.Name = tc.tool
+			call.Params.Arguments = json.RawMessage(tc.args)
+			result, err := c.CallTool(ctx, call)
+			if err != nil {
+				t.Fatal(err)
+			}
+			content, ok := mcp.AsTextContent(result.Content[0])
+			if !ok || !strings.Contains(content.Text, tc.want) || result.IsError != tc.isError {
+				t.Fatalf("unexpected tool result: %+v", result)
+			}
+			if len(requests) != len(tc.requests) {
+				t.Fatalf("got %d upstream requests; want %d", len(requests), len(tc.requests))
+			}
+			for _, want := range tc.requests {
+				got := <-requests
+				if got.method != want.method || got.uri != want.uri {
+					t.Errorf("got %s %s; want %s %s", got.method, got.uri, want.method, want.uri)
+				}
+				if want.body == "" {
+					if got.body != "" {
+						t.Errorf("unexpected request body: %s", got.body)
+					}
+					continue
+				}
+				var actual, expected any
+				if json.Unmarshal([]byte(got.body), &actual) != nil ||
+					json.Unmarshal([]byte(want.body), &expected) != nil || !reflect.DeepEqual(actual, expected) {
+					t.Errorf("got body %s; want %s", got.body, want.body)
+				}
+			}
+		})
+	}
+}
+
+func TestLocalHTTP(t *testing.T) {
+	srv := server.NewMCPServer("atlassian-mcp", "test")
+	(&api{}).registerJira(srv)
+	handler := mcpHTTPHandler(srv)
+
+	call := func(host, origin, session, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "http://"+host+"/mcp", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Mcp-Session-Id", session)
+		req.Header.Set("Origin", origin)
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		return res
+	}
+	const init = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"test","version":"1"},"capabilities":{}}}`
+	const local = "127.0.0.1:8788"
+	for _, rejected := range []*httptest.ResponseRecorder{
+		call("external.example:8788", "", "", init),
+		call(local, "https://external.example", "", init),
+	} {
+		if rejected.Code != http.StatusForbidden {
+			t.Fatalf("expected HTTP 403, got %d: %s", rejected.Code, rejected.Body)
+		}
+	}
+	res := call(local, "", "", init)
+	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), "atlassian-mcp") {
+		t.Fatalf("initialize returned HTTP %d: %s", res.Code, res.Body)
+	}
+	session := res.Header().Get("Mcp-Session-Id")
+	res = call(local, "", session, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), "jira_create_issue") {
+		t.Fatalf("tools/list returned HTTP %d: %s", res.Code, res.Body)
+	}
+}
