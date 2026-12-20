@@ -1,11 +1,11 @@
 jira:
-  url: https://your-site.atlassian.net
+  url: https://api.atlassian.com/ex/jira/<cloud-id>
   email: you@example.com
   token_env: JIRA_API_TOKEN
   # token_file: ~/.config/atlassian-mcp/jira.token
 
 confluence:
-  url: https://your-site.atlassian.net
+  url: https://api.atlassian.com/ex/confluence/<cloud-id>
   email: you@example.com
   token_env: CONFLUENCE_API_TOKEN
   # token_file: ~/.config/atlassian-mcp/confluence.token
