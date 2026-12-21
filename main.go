@@ -30,7 +30,7 @@ func run(path, transport string) error {
 	if transport == "" {
 		transport = cfg.Server.Transport
 	}
-	srv := server.NewMCPServer("atlassian-mcp", "0.1.0", server.WithToolCapabilities(false))
+	srv := server.NewMCPServer("atlassian-mcp", "0.0.1", server.WithToolCapabilities(false))
 	if cfg.Jira != nil {
 		api, err := newAPI(*cfg.Jira)
 		if err != nil {

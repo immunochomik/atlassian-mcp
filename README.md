@@ -23,25 +23,34 @@ and set an expiration date. For a scoped token, select Jira or Confluence and
 the scopes needed for the tools you plan to use. Copy the token when it is
 created and store it securely.
 
-Set `url` and `email` for each product in the copied YAML. Set the environment
+The example config uses scoped-token gateway URLs. Replace `<cloud-id>` in
+each `url` with the value from your Atlassian site and set `email` for each
+product. Set the environment
 variable named by `token_env` in the environment that launches the server,
 or replace `token_env` with `token_file` pointing to a file containing only the
 token. Use a private token file (mode 0600). To share one token across both
 products, point both entries at the same environment variable or file. Omit
 an entire product section to disable its tools.
 
-For scoped tokens, use the gateway URLs below with your site's Cloud ID.
-Use `email` for Basic authentication. For a service account using a bearer
-token, omit `email` and use a gateway URL. The wrapper appends the product API
-paths automatically.
+If you selected **Create API token with scopes**, use the gateway URLs below.
+Find your site's Cloud ID by opening
+`https://<your-site>.atlassian.net/_edge/tenant_info` and copying the `cloudId`
+value. Keep `email` set to the Atlassian account that created the token.
+For a service account using a bearer token, omit `email` and use a gateway URL.
 
 | Product | Scoped token base URL |
 | --- | --- |
 | Jira | `https://api.atlassian.com/ex/jira/<cloud-id>` |
 | Confluence | `https://api.atlassian.com/ex/confluence/<cloud-id>` |
 
+For tokens created without scopes, use the site URL
+`https://<your-site>.atlassian.net`. The wrapper appends `/rest/api/3` for Jira
+and the `/wiki` API paths for Confluence. Restart the server after changing
+the config.
+
 See [Atlassian account tokens](https://support.atlassian.com/atlassian-account/docs/manage-api-tokens-for-your-atlassian-account/)
-and [service account tokens](https://support.atlassian.com/user-management/docs/manage-api-tokens-for-service-accounts/).
+[service account tokens](https://support.atlassian.com/user-management/docs/manage-api-tokens-for-service-accounts/),
+and [how to find your Cloud ID](https://support.atlassian.com/jira/kb/retrieve-my-atlassian-sites-cloud-id/).
 
 ### stdio
 
