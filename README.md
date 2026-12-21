@@ -7,7 +7,7 @@ configured account.
 
 ## Setup
 
-Requires Go 1.25.5 or newer.
+Requires Go 1.27.5 or newer.
 
 ```sh
 make build
