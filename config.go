@@ -79,7 +79,19 @@ func (cfg productConfig) token() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		data, err := os.ReadFile(path)
+		file, err := os.Open(path)
+		if err != nil {
+			return "", fmt.Errorf("open token file: %w", err)
+		}
+		defer file.Close()
+		info, err := file.Stat()
+		if err != nil {
+			return "", fmt.Errorf("stat token file: %w", err)
+		}
+		if !info.Mode().IsRegular() || info.Mode().Perm()&^0600 != 0 {
+			return "", errors.New("token file must be a regular file with permissions 0600 or stricter")
+		}
+		data, err := io.ReadAll(file)
 		if err != nil {
 			return "", fmt.Errorf("read token file: %w", err)
 		}

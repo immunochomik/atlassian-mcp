@@ -73,14 +73,54 @@ The default config is `~/.config/atlassian-mcp/config.yaml`.
 
 ### Streamable HTTP
 
-Start the server separately and configure your local MCP client to use
-`http://127.0.0.1:8788/mcp`. The HTTP listener accepts local non-browser clients.
-Any process that can reach the listener can use the configured account's
-permissions through the exposed tools.
+Start the server in a terminal.
 
 ```sh
 ./atlassian-mcp -transport http
 ```
+
+Before opening the loopback listener, the server prompts you to choose an MCP
+password with terminal echo disabled. Choose a long password using letters,
+digits, or `._~+/-`. This is separate from the Atlassian API tokens. The server
+keeps a salted Argon2id verifier for the current process. Restart the server to
+choose a new password.
+
+Point your local MCP client at `http://127.0.0.1:8788/mcp` and send the original
+password in `Authorization: Bearer <password>` on every request.
+
+#### Pi coding agent
+
+Register the endpoint once. Pi saves the environment variable reference in its
+MCP config. [Pi MCP documentation](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md#quick-setup)
+
+```sh
+pi mcp add atlassian-local \
+  --url http://127.0.0.1:8788/mcp \
+  --bearer-token-env-var ATLASSIAN_MCP_TOKEN
+```
+
+After starting the server, run this in a separate zsh terminal and enter the
+same password. Relaunch Pi after changing the server password.
+
+```zsh
+(
+  read -rs 'ATLASSIAN_MCP_TOKEN?Atlassian MCP password: ' || exit 1
+  printf '\n'
+  export ATLASSIAN_MCP_TOKEN
+  pi
+)
+```
+
+### Version and request logs
+
+Both transports log the server version at startup. Run `./atlassian-mcp -version`
+to print it without loading a config.
+
+Every minute, the server logs MCP request and tool-call counts for the
+interval and since startup. Tool calls are included in the request count.
+To change the interval, pass a duration such as `-stats-interval 30s` or
+`-stats-interval 5m`. Set `-stats-interval 0` to turn off periodic logs.
+Startup and counter logs go to stderr.
 
 ## Tools
 
