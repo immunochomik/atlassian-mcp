@@ -34,6 +34,20 @@ func TestMCPTools(t *testing.T) {
 		want       string
 		isError    bool
 	}{
+		{"jira_get_issue", `{"issueKey":"DEL-38734"}`,
+			[]request{{"GET", "/rest/api/3/issue/DEL-38734", "", `{"key":"DEL-38734"}`}}, `"key":"DEL-38734"`, false},
+		{"jira_get_issue", `{"issueKey":38734}`, nil, "failed to bind arguments", true},
+		{"jira_get_issue", `{"issueKy":"DEL-38734"}`, nil, "issue must be a Jira issue key or numeric ID", true},
+		{"jira_search_issues", `{"jql":"project = ENG","maxResults":5,"nextPageToken":"abc","fields":["summary"]}`,
+			[]request{{"POST", "/rest/api/3/search/jql", `{"jql":"project = ENG","fields":["summary"],"maxResults":5,"nextPageToken":"abc"}`, `{"issues":[]}`}}, `"issues":[]`, false},
+		{"jira_create_issue", `{"projectKey":"ENG","issueType":"Task","summary":"New","fields":{"customfield_10001":{"issueType":"keep"}}}`,
+			[]request{{"POST", "/rest/api/3/issue", `{"fields":{"project":{"key":"ENG"},"issuetype":{"name":"Task"},"summary":"New","customfield_10001":{"issueType":"keep"}}}`, `{"key":"ENG-2"}`}}, `"key":"ENG-2"`, false},
+		{"jira_update_issue", `{"issue":"ENG-1","issueKey":"ENG-2","fields":{"summary":"New"}}`,
+			nil, `multiple names supplied for "issue"`, true},
+		{"jira_update_issue", `{"issueKey":"ENG-1","issue_id":"2","fields":{"summary":"New"}}`,
+			nil, `multiple names supplied for "issue"`, true},
+		{"confluence_get_page", `{"pageId":"42"}`,
+			[]request{{"GET", "/wiki/api/v2/pages/42?body-format=storage", "", page}}, `"number":4`, false},
 		{"jira_get_issue", `{"issue":"ENG-1","fields":["summary","status"]}`,
 			[]request{{"GET", "/rest/api/3/issue/ENG-1?fields=summary%2Cstatus", "", `{"key":"ENG-1"}`}}, `"key":"ENG-1"`, false},
 		{"jira_search_issues", `{"jql":"project = ENG","fields":["summary"],"next_page_token":"abc"}`,

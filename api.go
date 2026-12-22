@@ -116,15 +116,60 @@ func (a *api) request(ctx context.Context, method, path string, query url.Values
 	return data, nil
 }
 
+type argumentAliases struct {
+	canonical string
+	aliases   []string
+}
+
 func register[T any](srv *server.MCPServer, name, description string, readOnly bool,
-	handler func(context.Context, T) (json.RawMessage, error)) {
+	handler func(context.Context, T) (json.RawMessage, error), aliases ...argumentAliases) {
 	tool := mcp.NewTool(name, mcp.WithDescription(description), mcp.WithInputSchema[T](),
 		mcp.WithReadOnlyHintAnnotation(readOnly))
-	srv.AddTool(tool, mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, args T) (*mcp.CallToolResult, error) {
+	typed := mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, args T) (*mcp.CallToolResult, error) {
 		result, err := handler(ctx, args)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		return mcp.NewToolResultText(string(result)), nil
-	}))
+	})
+	if len(aliases) == 0 {
+		srv.AddTool(tool, typed)
+		return
+	}
+	srv.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if err := normalizeArguments(&req, aliases); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return typed(ctx, req)
+	})
+}
+
+func normalizeArguments(req *mcp.CallToolRequest, aliases []argumentAliases) error {
+	var args map[string]json.RawMessage
+	if err := req.BindArguments(&args); err != nil {
+		// Let the typed handler report invalid argument shapes.
+		return nil
+	}
+	changed := false
+	for _, group := range aliases {
+		for _, alias := range group.aliases {
+			value, ok := args[alias]
+			if !ok {
+				continue
+			}
+			for name := range args {
+				if strings.EqualFold(name, group.canonical) {
+					return fmt.Errorf("multiple names supplied for %q; use one argument name", group.canonical)
+				}
+			}
+			delete(args, alias)
+			args[group.canonical] = value
+			changed = true
+		}
+	}
+	if changed {
+		req.Params.RawArguments = nil
+		req.Params.Arguments = args
+	}
+	return nil
 }

@@ -68,13 +68,19 @@ type jiraTransition struct {
 }
 
 func (a *api) registerJira(srv *server.MCPServer) {
-	register(srv, "jira_get_issue", "Read a Jira issue by key or ID.", true, a.getIssue)
-	register(srv, "jira_search_issues", "Search Jira issues using JQL. Continue with nextPageToken.", true, a.searchIssues)
-	register(srv, "jira_create_issue", a.createDescription(), false, a.createIssue)
-	register(srv, "jira_update_issue", "Set fields on a Jira issue. Use jira_transition_issue to change workflow status.", false, a.updateIssue)
-	register(srv, "jira_add_comment", "Add a plain-text comment to a Jira issue.", false, a.commentIssue)
-	register(srv, "jira_list_transitions", "List available workflow transitions for a Jira issue.", true, a.listTransitions)
-	register(srv, "jira_transition_issue", "Apply a workflow transition to a Jira issue.", false, a.transitionIssue)
+	issue := argumentAliases{"issue", []string{"issueKey", "issue_key", "issueId", "issue_id"}}
+	register(srv, "jira_get_issue", "Read a Jira issue by key or ID.", true, a.getIssue, issue)
+	register(srv, "jira_search_issues", "Search Jira issues using JQL. Continue with nextPageToken.", true, a.searchIssues,
+		argumentAliases{"max_results", []string{"maxResults"}},
+		argumentAliases{"next_page_token", []string{"nextPageToken"}})
+	register(srv, "jira_create_issue", a.createDescription(), false, a.createIssue,
+		argumentAliases{"project", []string{"projectKey", "project_key"}},
+		argumentAliases{"issue_type", []string{"issueType", "issuetype"}})
+	register(srv, "jira_update_issue", "Set fields on a Jira issue. Use jira_transition_issue to change workflow status.", false, a.updateIssue, issue)
+	register(srv, "jira_add_comment", "Add a plain-text comment to a Jira issue.", false, a.commentIssue, issue)
+	register(srv, "jira_list_transitions", "List available workflow transitions for a Jira issue.", true, a.listTransitions, issue)
+	register(srv, "jira_transition_issue", "Apply a workflow transition to a Jira issue.", false, a.transitionIssue, issue,
+		argumentAliases{"transition_id", []string{"transitionId"}})
 }
 
 func (a *api) getIssue(ctx context.Context, args jiraGet) (json.RawMessage, error) {

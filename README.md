@@ -154,6 +154,11 @@ Startup and counter logs go to stderr.
 | `jira_list_transitions` | `confluence_list_comments` |
 | `jira_transition_issue` | `confluence_list_spaces` |
 
+Use the argument names in `tools/list`. The server also accepts common aliases,
+such as `issueKey` or `issue_key` for `issue`, `projectKey` for `project`,
+`issueType` for `issue_type`, and `pageId` for `page_id`. Supply only one name
+per argument.
+
 **Jira.** Create with `{"project":"ENG","issue_type":"Task","summary":"Update onboarding"}`.
 Use `fields` on create or update for Jira fields such as `labels`,
 `assignee: {"accountId":"..."}`, or project-specific required fields.

@@ -76,13 +76,17 @@ func storage(value string) storageBody {
 }
 
 func (a *api) registerConfluence(srv *server.MCPServer) {
-	register(srv, "confluence_get_page", "Read a Confluence page with its storage body and current version.", true, a.getPage)
+	page := argumentAliases{"page_id", []string{"pageId"}}
+	register(srv, "confluence_get_page", "Read a Confluence page with its storage body and current version.", true, a.getPage, page)
 	register(srv, "confluence_search_pages", "Search Confluence pages using a CQL filter.", true, a.searchPages)
-	register(srv, "confluence_create_page", "Publish a Confluence page in a space, optionally under a parent page.", false, a.createPage)
-	register(srv, "confluence_update_page", "Update the title or body of a published Confluence page using the current version.", false, a.updatePage)
-	register(srv, "confluence_add_comment", "Add a plain-text footer comment to a Confluence page.", false, a.commentPage)
-	register(srv, "confluence_list_comments", "List top-level footer comments on a Confluence page.", true, a.listPageComments)
-	register(srv, "confluence_list_spaces", "List Confluence spaces or resolve a space key to a numeric ID.", true, a.listSpaces)
+	register(srv, "confluence_create_page", "Publish a Confluence page in a space, optionally under a parent page.", false, a.createPage,
+		argumentAliases{"space_id", []string{"spaceId"}},
+		argumentAliases{"parent_id", []string{"parentId"}})
+	register(srv, "confluence_update_page", "Update the title or body of a published Confluence page using the current version.", false, a.updatePage, page)
+	register(srv, "confluence_add_comment", "Add a plain-text footer comment to a Confluence page.", false, a.commentPage, page)
+	register(srv, "confluence_list_comments", "List top-level footer comments on a Confluence page.", true, a.listPageComments, page)
+	register(srv, "confluence_list_spaces", "List Confluence spaces or resolve a space key to a numeric ID.", true, a.listSpaces,
+		argumentAliases{"key", []string{"spaceKey", "space_key"}})
 }
 
 func (a *api) getPage(ctx context.Context, args confluencePage) (json.RawMessage, error) {
