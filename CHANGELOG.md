@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0
+
+- Accept common Jira and Confluence tool argument aliases, including
+  `issueKey` for `issue`, `issueType` for `issue_type`, and `pageId` for
+  `page_id`. Reject calls that supply multiple names for the same argument.
+
 ## 0.1.0
 
 - Split Streamable HTTP into `/mcp/jira` and `/mcp/confluence`, replacing `/mcp`. Each endpoint exposes only its product's tools. Stdio serves both configured products.
