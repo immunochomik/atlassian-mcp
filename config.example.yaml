@@ -3,6 +3,13 @@ jira:
   email: you@example.com
   token_env: JIRA_API_TOKEN
   # token_file: ~/.config/atlassian-mcp/jira.token
+  # Fields filled in on jira_create_issue when the caller does not set them.
+  # project key -> issue type name or ID -> field -> Jira API value
+  defaults:
+    DEL:
+      Bug:
+        customfield_11757: {id: "12522"}  # Bug Category? = Product
+        customfield_11445: {id: "11759"}  # Impacts Customer? = Unknown
 
 confluence:
   url: https://api.atlassian.com/ex/confluence/<cloud-id>

@@ -96,12 +96,50 @@ func (a *api) getPage(ctx context.Context, args confluencePage) (json.RawMessage
 func (a *api) searchPages(ctx context.Context, args confluenceSearch) (json.RawMessage, error) {
 	query := url.Values{"cql": {"type = page"}}
 	if filter := strings.TrimSpace(args.CQL); filter != "" {
+		if !balancedCQLFilter(filter) {
+			return nil, errors.New("cql filter must have balanced parentheses and quotes, with escapes inside quotes")
+		}
 		query.Set("cql", "type = page AND ("+filter+")")
 	}
 	if args.Cursor != "" {
 		query.Set("next", "true")
 	}
 	return a.confluenceList(ctx, "/wiki/rest/api/search", query, args.Limit, args.Cursor)
+}
+
+// Check that the filter cannot close its enclosing group. Confluence validates
+// the rest of the CQL syntax.
+func balancedCQLFilter(filter string) bool {
+	depth := 0
+	var quote rune
+	escaped := false
+	for _, char := range filter {
+		if quote != 0 {
+			switch {
+			case escaped:
+				escaped = false
+			case char == '\\':
+				escaped = true
+			case char == quote:
+				quote = 0
+			}
+			continue
+		}
+		switch char {
+		case '"', '\'':
+			quote = char
+		case '\\':
+			return false
+		case '(':
+			depth++
+		case ')':
+			if depth == 0 {
+				return false
+			}
+			depth--
+		}
+	}
+	return depth == 0 && quote == 0
 }
 
 func (a *api) createPage(ctx context.Context, args confluenceCreate) (json.RawMessage, error) {

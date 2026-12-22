@@ -21,6 +21,8 @@ type api struct {
 	email string
 	token string
 	http  *http.Client
+
+	jiraDefaults issueDefaults
 }
 
 func newAPI(cfg productConfig) (*api, error) {

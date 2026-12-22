@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -51,6 +52,11 @@ func TestMCPTools(t *testing.T) {
 			[]request{{"GET", "/wiki/api/v2/pages/42?body-format=storage", "", page}}, `"number":4`, false},
 		{"confluence_search_pages", `{"cql":"space = ENG OR space = OPS","cursor":"abc"}`,
 			[]request{{"GET", "/wiki/rest/api/search?cql=type+%3D+page+AND+%28space+%3D+ENG+OR+space+%3D+OPS%29&cursor=abc&limit=20&next=true", "", `{"results":[],"_links":{"next":"/rest/api/search?cursor=x%2By"}}`}}, `"next_cursor":"x+y"`, false},
+		{"confluence_search_pages", `{"cql":"space = ENG)"}`, nil, "balanced parentheses and quotes", true},
+		{"confluence_search_pages", `{"cql":"(space = ENG"}`, nil, "balanced parentheses and quotes", true},
+		{"confluence_search_pages", `{"cql":"title = \"Unfinished"}`, nil, "balanced parentheses and quotes", true},
+		{"confluence_search_pages", `{"cql":"(space = ENG AND title ~ \"\\\"Notes)\\\"\") OR title = 'Plans('"}`,
+			[]request{{"GET", "/wiki/rest/api/search?cql=type+%3D+page+AND+%28%28space+%3D+ENG+AND+title+~+%22%5C%22Notes%29%5C%22%22%29+OR+title+%3D+%27Plans%28%27%29&limit=20", "", `{"results":[]}`}}, `"results":[]`, false},
 		{"confluence_create_page", `{"space_id":"13","parent_id":"42","title":"New","body":"<p>New</p>"}`,
 			[]request{{"POST", "/wiki/api/v2/pages", `{"spaceId":"13","parentId":"42","title":"New","status":"current","body":{"representation":"storage","value":"<p>New</p>"}}`, `{"id":"43"}`}}, `"id":"43"`, false},
 		{"confluence_update_page", `{"page_id":"42","version":4,"title":"New"}`,
@@ -160,38 +166,114 @@ func TestMCPTools(t *testing.T) {
 }
 
 func TestLocalHTTP(t *testing.T) {
-	srv := server.NewMCPServer("atlassian-mcp", "test")
+	var counters requestCounters
+	hooks := &server.Hooks{}
+	hooks.AddBeforeAny(counters.record)
+	srv := server.NewMCPServer("atlassian-mcp", "test", server.WithHooks(hooks))
 	(&api{}).registerJira(srv)
-	handler := mcpHTTPHandler(srv)
+	const password = "test-local-mcp-password"
+	auth, err := newHTTPPassword([]byte(password))
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := mcpHTTPHandler(map[string]*server.MCPServer{"/mcp/jira": srv}, auth)
 
-	call := func(host, origin, session, body string) *httptest.ResponseRecorder {
+	call := func(method, host, origin, session, body string, headers ...string) *httptest.ResponseRecorder {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodPost, "http://"+host+"/mcp", strings.NewReader(body))
+		req := httptest.NewRequest(method, "http://"+host+"/mcp/jira", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json, text/event-stream")
 		req.Header.Set("Mcp-Session-Id", session)
 		req.Header.Set("Origin", origin)
+		for _, header := range headers {
+			req.Header.Add("Authorization", header)
+		}
 		res := httptest.NewRecorder()
 		handler.ServeHTTP(res, req)
 		return res
 	}
 	const init = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"test","version":"1"},"capabilities":{}}}`
 	const local = "127.0.0.1:8788"
+	const bearer = "Bearer " + password
 	for _, rejected := range []*httptest.ResponseRecorder{
-		call("external.example:8788", "", "", init),
-		call(local, "https://external.example", "", init),
+		call(http.MethodPost, "external.example:8788", "", "", init, bearer),
+		call(http.MethodPost, local, "https://external.example", "", init, bearer),
 	} {
 		if rejected.Code != http.StatusForbidden {
 			t.Fatalf("expected HTTP 403, got %d: %s", rejected.Code, rejected.Body)
 		}
 	}
-	res := call(local, "", "", init)
+	assertUnauthorized := func(res *httptest.ResponseRecorder) {
+		t.Helper()
+		if res.Code != http.StatusUnauthorized ||
+			res.Header().Get("WWW-Authenticate") != `Bearer realm="atlassian-mcp"` ||
+			res.Header().Get("Mcp-Session-Id") != "" {
+			t.Fatalf("expected a bearer challenge without a session, got HTTP %d: %s", res.Code, res.Body)
+		}
+	}
+	digestAsBearer := "Bearer " + hex.EncodeToString(auth.digest)
+	for _, headers := range [][]string{nil, {"Bearer wrong"}, {"Basic " + password}, {bearer, bearer}, {digestAsBearer}} {
+		assertUnauthorized(call(http.MethodPost, local, "", "", init, headers...))
+	}
+	res := call(http.MethodPost, local, "", "", init, bearer)
 	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), "atlassian-mcp") {
 		t.Fatalf("initialize returned HTTP %d: %s", res.Code, res.Body)
 	}
 	session := res.Header().Get("Mcp-Session-Id")
-	res = call(local, "", session, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+	if session == "" {
+		t.Fatal("expected an MCP session ID")
+	}
+	const listTools = `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`
+	assertUnauthorized(call(http.MethodPost, local, "", session, listTools))
+	assertUnauthorized(call(http.MethodGet, local, "", session, ""))
+	assertUnauthorized(call(http.MethodDelete, local, "", session, ""))
+	res = call(http.MethodPost, local, "", session, listTools, "bearer "+password)
 	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), "jira_create_issue") {
 		t.Fatalf("tools/list returned HTTP %d: %s", res.Code, res.Body)
+	}
+	if total, tools := counters.other.Load(), counters.toolCalls.Load(); total != 2 || tools != 0 {
+		t.Fatalf("expected only the two authenticated requests to count, got other=%d tool_calls=%d", total, tools)
+	}
+}
+
+func TestProductEndpoints(t *testing.T) {
+	jira := server.NewMCPServer("atlassian-mcp", "test")
+	(&api{}).registerJira(jira)
+	confluence := server.NewMCPServer("atlassian-mcp", "test")
+	(&api{}).registerConfluence(confluence)
+	const password = "test-local-mcp-password"
+	auth, err := newHTTPPassword([]byte(password))
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := mcpHTTPHandler(map[string]*server.MCPServer{"/mcp/jira": jira, "/mcp/confluence": confluence}, auth)
+	post := func(path, session, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8788"+path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Authorization", "Bearer "+password)
+		req.Header.Set("Mcp-Session-Id", session)
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		return res
+	}
+	const init = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"test","version":"1"},"capabilities":{}}}`
+	const listTools = `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`
+	for path, want := range map[string][2]string{
+		"/mcp/jira":       {"jira_create_issue", "confluence_"},
+		"/mcp/confluence": {"confluence_get_page", "jira_"},
+	} {
+		res := post(path, "", init)
+		session := res.Header().Get("Mcp-Session-Id")
+		if res.Code != http.StatusOK || session == "" {
+			t.Fatalf("%s initialize returned HTTP %d: %s", path, res.Code, res.Body)
+		}
+		body := post(path, session, listTools).Body.String()
+		if !strings.Contains(body, want[0]) || strings.Contains(body, want[1]) {
+			t.Fatalf("%s tools/list: %s", path, body)
+		}
+	}
+	if res := post("/mcp", "", init); res.Code != http.StatusNotFound {
+		t.Fatalf("expected unregistered path to 404, got %d", res.Code)
 	}
 }

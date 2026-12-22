@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/mark3labs/mcp-go/server"
@@ -69,7 +70,7 @@ type jiraTransition struct {
 func (a *api) registerJira(srv *server.MCPServer) {
 	register(srv, "jira_get_issue", "Read a Jira issue by key or ID.", true, a.getIssue)
 	register(srv, "jira_search_issues", "Search Jira issues using JQL. Continue with nextPageToken.", true, a.searchIssues)
-	register(srv, "jira_create_issue", "Create a Jira issue with a project, issue type, and summary.", false, a.createIssue)
+	register(srv, "jira_create_issue", a.createDescription(), false, a.createIssue)
 	register(srv, "jira_update_issue", "Set fields on a Jira issue. Use jira_transition_issue to change workflow status.", false, a.updateIssue)
 	register(srv, "jira_add_comment", "Add a plain-text comment to a Jira issue.", false, a.commentIssue)
 	register(srv, "jira_list_transitions", "List available workflow transitions for a Jira issue.", true, a.listTransitions)
@@ -125,6 +126,7 @@ func (a *api) createIssue(ctx context.Context, args jiraCreate) (json.RawMessage
 	if args.Description != "" {
 		fields["description"] = args.Description
 	}
+	a.applyDefaults(fields, args.Project, args.IssueType)
 	convertIssueTextFields(fields)
 	return a.request(ctx, http.MethodPost, jiraPath+"/issue", nil, map[string]any{"fields": fields})
 }
@@ -173,6 +175,46 @@ func (a *api) transitionIssue(ctx context.Context, args jiraTransition) (json.Ra
 	}
 	return a.request(ctx, http.MethodPost, path+"/transitions", nil,
 		map[string]any{"transition": map[string]string{"id": args.TransitionID}})
+}
+
+func (a *api) createDescription() string {
+	desc := "Create a Jira issue with a project, issue type, and summary."
+	var rules []string
+	for project, types := range a.jiraDefaults {
+		for issueType, fields := range types {
+			names := make([]string, 0, len(fields))
+			for name := range fields {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			rules = append(rules, project+"/"+issueType+": "+strings.Join(names, ", "))
+		}
+	}
+	if len(rules) == 0 {
+		return desc
+	}
+	sort.Strings(rules)
+	return desc + " Defaults are filled in when not set (override via fields): " + strings.Join(rules, "; ") + "."
+}
+
+// applyDefaults fills configured fields for the project and issue type
+// (matched by name or ID, case-insensitively) that the caller did not set.
+func (a *api) applyDefaults(fields map[string]any, project, issueType string) {
+	for p, types := range a.jiraDefaults {
+		if !strings.EqualFold(p, project) {
+			continue
+		}
+		for t, defaults := range types {
+			if !strings.EqualFold(t, issueType) {
+				continue
+			}
+			for name, value := range defaults {
+				if _, set := fields[name]; !set {
+					fields[name] = value
+				}
+			}
+		}
+	}
 }
 
 func convertIssueTextFields(fields map[string]any) {
